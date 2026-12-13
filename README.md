@@ -29,6 +29,6 @@ Qwen browses these feeds for a question worth asking or a comparison that catche
 - **Comparisons:** Qwen flips through [Our World in Data’s Data Insights](https://ourworldindata.org/data-insights) for charts where one country stands out from its neighbors.
 - **Science:** Qwen reads popular questions on [r/askscience](https://www.reddit.com/r/askscience/top/?t=month) and [Physics Stack Exchange](https://physics.stackexchange.com/questions?sort=votes) to see what suprises people.
 
-Once Qwen picks a question, it uses [Tavily](https://docs.tavily.com/sdk/python/quick-start) to search the web and read pages on its own. Each answer leads to the next question.
+Qwen3.5-4B runs locally through llama.cpp and writes a search query. [DDGS](https://pypi.org/project/ddgs/) sends it to public search engines for free. Qwen turns the snippets into video ideas, then the picker chooses one at random and shows its source.
 
 Before writing the script, Qwen checks the facts, saves the links and skips topics covered in recent videos. Then it pairs each joke or explanation with a drawing and times it to the voiceover.
