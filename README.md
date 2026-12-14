@@ -10,8 +10,12 @@ The idea is to turn tech news, odd facts and everyday questions into short video
 4. **Research the best idea.** Qwen searches in the local language too. It saves the important content, link and fact.
 5. **Write the script.** Qwen turns the facts into narration which contains comparisons and jokes.
 6. **Create the voiceover.** A text-to-speech model reads the script in a humanlike voice.
-7. **Plan the drawings.** Qwen breaks the narration into scenes and gathers or creates a simple drawing for each one.
+7. **Plan the drawings.** Qwen breaks the narration into scenes and describes each illustration for FLUX.2 Klein 4B to draw locally.
 8. **Put the video together.** Qwen uses a video editor to time the drawings to the voiceover, then exports the finished video.
+
+## Why FLUX draws the scenes
+
+The SVG experiment (`qwen_svg_experiment.py`) fails even on a simple smiley: Qwen often places the eyes and mouth outside the face. The first test of the new approach is `python generate_smiley.py`, which asks FLUX to draw the same subject and saves it as `smiley.png`.
 
 ## What does an episode look like?
 

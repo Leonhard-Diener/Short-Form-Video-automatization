@@ -3,7 +3,7 @@ from unittest import TestCase
 
 from PIL import Image
 
-from drawing_toolkit import render
+from qwen_svg_experiment import render
 
 
 class DrawingTest(TestCase):
