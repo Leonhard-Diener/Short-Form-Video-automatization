@@ -12,15 +12,17 @@ from models.qwen import local_server, qwen
 
 SIZE = (720, 1280)
 FPS = 30
-TASK = '''Plan one vertical 2D shot. Return JSON. Write short English image prompts.
-background: empty stationary scenery only. Describe the height of each surface as a
-percentage from the top. Leave space for the action. Never include layered subjects.
-layers: back to front, one per independently moving object. Describe only the isolated
-subject and its orientation in prompt. Set glass true for see-through parts.
-keys: 2 to 6 equally spaced poses over the shot. Each pose is [x,y,width,angle].
-x,y locate the bottom center in percent from top left. Match the supporting surface.
-Width is percent of frame width. Angle is clockwise degrees. Repeat poses for pauses.
-Keep the subject visible unless asked to enter or exit. Use the same viewpoint throughout.'''
+TASK = '''Plan one vertical 2D side-view animation. Return JSON, short English prompts.
+background: one natural English illustration prompt for a scenic landscape or setting.
+Describe distant details, middle distance and foreground. Name the color and location
+of each travel surface. Keep them level across the frame. No moving subjects.
+layers: one per moving subject, back to front. prompt: only appearance and facing
+direction of the isolated object, no location, scenery or action. glass=true for windows.
+surface: color directly under the object, as named in background. Use free for flight.
+keys: start and end [x,y,width,angle] in percent from top left. x,y are bottom center.
+For travel right use [[15,60,30,0],[85,60,30,0]], reverse for left. Adapt y to each
+surface and width to distance. Match facing to travel. Use extra poses only for turns.
+Each moving layer must change position, size or clockwise angle in degrees.'''
 
 
 def fields(**properties):
@@ -29,7 +31,9 @@ def fields(**properties):
 
 TEXT = dict(type='string', minLength=1)
 POSE = dict(type='array', minItems=4, maxItems=4, items=dict(type='number'))
-LAYER = fields(prompt=TEXT, glass=dict(type='boolean'),
+COLORS = {'blue': (45, 136, 197), 'green': (99, 148, 79), 'gray': (100, 100, 100),
+          'brown': (148, 100, 60), 'tan': (215, 187, 131), 'white': (240, 240, 240)}
+LAYER = fields(prompt=TEXT, glass=dict(type='boolean'), surface=dict(enum=[*COLORS, 'free']),
                keys=dict(type='array', minItems=2, maxItems=6, items=POSE))
 SCHEMA = fields(background=TEXT, layers=dict(type='array', minItems=1, maxItems=8, items=LAYER))
 
@@ -42,9 +46,13 @@ def validate(plan):
         if not isinstance(text, str) or not text.strip() or text.startswith('-'):
             raise ValueError('Bildbeschreibung fehlt oder ist ungültig')
     for layer in layers:
+        if layer['surface'] not in (*COLORS, 'free'):
+            raise ValueError('Unknown surface color')
         keys = layer['keys']
         if not isinstance(layer['glass'], bool) or not isinstance(keys, list) or not 2 <= len(keys) <= 6:
             raise ValueError('Ungültige Ebene')
+        if all(key == keys[0] for key in keys):
+            raise ValueError('No movement: use different start and end poses for each layer.')
         for x, y, width, angle in keys:
             if not all(type(v) in (float, int) for v in (x, y, width, angle)) or not (
                     -100 <= x <= 200 and -100 <= y <= 200 and 0 < width <= 200 and abs(angle) <= 7200):
@@ -56,7 +64,7 @@ def draw(prompt, output, size):
         MODELS / 'sd-vulkan-bb5af6a/sd-cli.exe',
         '--diffusion-model', FLUX / 'flux-2-klein-4b-Q8_0.gguf',
         '--llm', FLUX / 'Qwen3-4B-Q8_0.gguf', '--vae', FLUX / 'flux2-vae.safetensors',
-        '--backend', 'te=cpu', '--vae-tiling', '--mmap', '--steps', '4', '--cfg-scale', '1',
+        '--backend', 'te=cpu', '--max-vram', '4.3', '--vae-tiling', '--mmap', '--steps', '4', '--cfg-scale', '1',
         '-W', str(size[0]), '-H', str(size[1]), '-p', f'{prompt} {ART_STYLE}', '-o', output,
     ], check=True)
     with Image.open(output) as image:
@@ -66,7 +74,9 @@ def draw(prompt, output, size):
 def cutout(image, glass):
     # shortcut: FLUX must reserve magenta for empty space and cyan for glass.
     r, g, b = np.asarray(image, dtype=np.float32).transpose(2, 0, 1)
-    key = np.clip((np.minimum(r, b) - g - 25) / 95, 0, 1)
+    pink = np.minimum(r, b) - g
+    border = np.median(pink[[0, -1]])
+    key = np.clip((pink / max(50, border) - .12) / .48, 0, 1)
     if key.mean() < .05 or key.mean() > .99:
         raise ValueError('FLUX hat keine brauchbare magentafarbene Freistellfläche erzeugt.')
     alpha = 1 - key
@@ -75,10 +85,29 @@ def cutout(image, glass):
         alpha *= 1 - .7 * pane
     rgba = image.convert('RGBA')
     rgba.putalpha(Image.fromarray(np.uint8(alpha * 255)))
-    bounds = rgba.getbbox()
-    if not bounds:
+    # Ignore scattered key-color noise when locating the object's contact edge.
+    solid = alpha > .5
+    threshold = max(1, min(image.size) // 256)
+    rows = np.flatnonzero(solid.sum(axis=1) >= threshold)
+    cols = np.flatnonzero(solid.sum(axis=0) >= threshold)
+    if not rows.size or not cols.size:
         raise ValueError('Leere Ebene')
-    return rgba.crop(bounds)
+    return rgba.crop((cols[0], rows[0], cols[-1] + 1, rows[-1] + 1))
+
+
+def align(background, layer):
+    keys = np.array(layer['keys'], dtype=float)
+    color = COLORS.get(layer['surface'])
+    if color is None or np.ptp(keys[:, 1]) > 0:
+        return keys
+    # Match the planned contact point to a broad strip of the generated surface.
+    pixels = np.asarray(background.resize((48, 100)), dtype=float)
+    error = np.median(np.linalg.norm(pixels - color, axis=2), axis=1)
+    score = np.convolve(np.pad(error, 3, mode='edge'), np.ones(7) / 7, mode='valid')
+    row = np.argmin(score + abs(np.arange(100) - keys[0, 1]) * .65)
+    if score[row] < 95:
+        keys[:, 1] = row + .5
+    return keys
 
 
 def frames(background, layers, count):
@@ -100,25 +129,53 @@ def frames(background, layers, count):
         yield frame
 
 
+def check_surfaces(endpoint, plan):
+    for layer in plan['layers']:
+        if layer['surface'] != 'free':
+            continue
+        result = qwen(endpoint, 'What surface supports this subject in the scene? '
+                      'Return its color. Blue includes water. Only use free for airborne subjects.',
+                      schema=fields(surface=LAYER['properties']['surface']),
+                      subject=layer['prompt'], scene=plan['background'])
+        layer['surface'] = result['surface']
+
+
 def animate(description, seconds):
     with local_server() as endpoint:
-        plan = qwen(endpoint, TASK, schema=SCHEMA, description=description, seconds=seconds)
-    validate(plan)
+        task = TASK
+        for attempt in range(3):
+            plan = qwen(endpoint, task, schema=SCHEMA, thinking=True, description=description, seconds=seconds)
+            try:
+                validate(plan)
+                check_surfaces(endpoint, plan)
+                break
+            except ValueError as error:
+                if attempt == 2:
+                    raise
+                task = f'{TASK}\nCorrect this error: {error}'
     folder = Path(mkdtemp(prefix='scene-', dir=Path.cwd()))
     print(folder, flush=True)
     (folder / 'plan.json').write_text(json.dumps(plan, indent=2), encoding='utf8')
-    background = draw(plan['background'], folder / 'background.png', (576, 1024))
-    layers = []
+    background = draw('Side view, orthographic landscape. ' + plan['background'],
+                      folder / 'background.png', (576, 1024))
     for i, layer in enumerate(plan['layers']):
         prompt = (f"{layer['prompt']}. Single complete object, centered with margin. "
                   'Pure solid hot magenta (#FF00FF) background including all gaps. '
                   'No magenta on the object, no scenery, floor, shadows or gradients.')
         if layer['glass']:
             prompt += ' Fill only transparent panes with pure bright cyan (#00FFFF).'
-        image = draw(prompt, folder / f'raw-{i}.png', (768, 768))
+        draw(prompt, folder / f'raw-{i}.png', (768, 768))
+    render(folder, plan, background, seconds)
+
+
+def render(folder, plan, background, seconds):
+    layers = []
+    for i, layer in enumerate(plan['layers']):
+        with Image.open(folder / f'raw-{i}.png') as raw:
+            image = raw.convert('RGB')
         sprite = cutout(image, layer['glass'])
         sprite.save(folder / f'layer-{i}.png')
-        layers.append((sprite, np.asarray(layer['keys'], dtype=float)))
+        layers.append((sprite, align(background, layer)))
 
     video = folder / 'scene.mp4'
     cmd = ['ffmpeg', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
