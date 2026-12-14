@@ -11,6 +11,7 @@ MODELS = Path(r'D:\manga recap\models')
 SERVER = MODELS / 'llama.cpp-b12292/llama-server.exe'
 MODEL = MODELS / 'Qwen3.5-4B-GGUF/Qwen3.5-4B-Q8_0.gguf'
 LOG_DIR = Path(__file__).resolve().parents[1] / 'llama_logs'
+THINKING_BUDGET = 256
 
 
 @contextmanager
@@ -23,7 +24,8 @@ def local_server():
         port = sock.getsockname()[1]
     base = f'http://127.0.0.1:{port}'
     command = [SERVER, '-m', MODEL, '--host', '127.0.0.1', '--port', str(port),
-               '-c', '8192', '-np', '1', '--no-warmup', '--no-mmproj']
+               '-c', '8192', '-np', '1', '--no-warmup', '--no-mmproj',
+               '--reasoning-budget', str(THINKING_BUDGET)]
     LOG_DIR.mkdir(exist_ok=True)
     for fallback in (False, True):
         with NamedTemporaryFile(dir=LOG_DIR, suffix='.log', delete=False) as log:
@@ -66,13 +68,13 @@ def post(url, body):
         raise RuntimeError(f'{url}: {error}') from error
 
 
-def qwen(endpoint, task, **data):
+def qwen(endpoint, task, *, thinking=False, **data):
     response = post(endpoint, {
         'stream': False,
         'temperature': 0.45,
-        'chat_template_kwargs': {'enable_thinking': False},
+        'chat_template_kwargs': {'enable_thinking': thinking},
         'response_format': {'type': 'json_object'},
-        'max_tokens': 768,
+        'max_tokens': 768 + (THINKING_BUDGET if thinking else 0),
         'messages': [
             {'role': 'system', 'content': task},
             {'role': 'user', 'content': json.dumps(data, ensure_ascii=False)},
