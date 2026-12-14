@@ -83,6 +83,16 @@ def append_shapes(parent, shapes):
             parent.append(constructor(**p))
 
 
+DRAWING_SCHEMA = {
+    'type': 'object', 'required': ['shapes'], 'additionalProperties': False,
+    'properties': {'shapes': {
+        'type': 'array', 'minItems': 1, 'maxItems': 8,
+        'items': {'type': 'object', 'required': ['type'], 'additionalProperties': True,
+                  'properties': {'type': {'enum': list(functions)}}},
+    }},
+}
+
+
 def render(data):
     drawing = draw.Drawing(200, 100, origin='center')
     append_shapes(drawing, data.get('shapes'))
@@ -91,7 +101,8 @@ def render(data):
 
 if __name__ == '__main__':
     with local_server() as endpoint:
-        ai_output = qwen(endpoint, DRAWING_TASK, thinking=True, prompt='Zeichne einen simplen Smiley mit mund und augen')
+        ai_output = qwen(endpoint, DRAWING_TASK, thinking=True, schema=DRAWING_SCHEMA,
+                         prompt='Zeichne einen simplen Smiley mit mund und augen')
     png = render(ai_output)
     with NamedTemporaryFile(dir='.', prefix='output-', suffix='.png', delete=False) as file:
         file.write(png)

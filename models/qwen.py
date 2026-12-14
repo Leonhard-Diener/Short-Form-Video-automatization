@@ -68,12 +68,15 @@ def post(url, body):
         raise RuntimeError(f'{url}: {error}') from error
 
 
-def qwen(endpoint, task, *, thinking=False, **data):
+def qwen(endpoint, task, *, thinking=False, schema=None, **data):
+    response_format = {'type': 'json_object'}
+    if schema is not None:
+        response_format = {'type': 'json_schema', 'json_schema': {'name': 'result', 'schema': schema}}
     response = post(endpoint, {
         'stream': False,
         'temperature': 0.45,
         'chat_template_kwargs': {'enable_thinking': thinking},
-        'response_format': {'type': 'json_object'},
+        'response_format': response_format,
         'max_tokens': 768 + (THINKING_BUDGET if thinking else 0),
         'messages': [
             {'role': 'system', 'content': task},
