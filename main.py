@@ -1,0 +1,33 @@
+import argparse
+
+from topic_picker import pick_series_topic, pick_topic
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--series', help='Start or continue a named series')
+    parser.add_argument('--last-topic', default='', help='Previous episode to continue from')
+    trends = parser.add_mutually_exclusive_group()
+    trends.add_argument('--region', default='DE', type=str.upper, help='Google Trends country code (default: DE)')
+    trends.add_argument('--no-trends', action='store_true', help='Skip Google Trends')
+    args = parser.parse_args()
+    if args.last_topic and not args.series:
+        parser.error('--last-topic requires --series')
+    region = None if args.no_trends else args.region
+    try:
+        if args.series:
+            topic, url = pick_series_topic(args.series, args.last_topic, region=region)
+        else:
+            topic, url = pick_topic(input('What should the video be about? '), region=region)
+        print(f'Topic: {topic}')
+        print(f'Source: {url}' if url else 'Unverified idea: no matching source found.')
+    except (RuntimeError, ValueError, OSError) as error:
+        raise SystemExit(str(error))
+    except EOFError:
+        raise SystemExit('No input received.')
+    except KeyboardInterrupt:
+        raise SystemExit('Topic search interrupted.')
+
+
+if __name__ == '__main__':
+    main()

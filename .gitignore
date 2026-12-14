@@ -1,3 +1,4 @@
 .venv/
 __pycache__/
 llama_logs/
+series_history.json

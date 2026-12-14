@@ -21,6 +21,8 @@ The idea is to turn tech news, odd facts and everyday questions into short video
 
 ## How Qwen finds a story
 
+Run `.venv\Scripts\python main.py` and enter a subject. Qwen checks [Google Trends](https://trends.google.com/trending) for Germany first. If a trending search fits, it inspires one of the three questions. The others work any day. Use `--region US` to switch countries or `--no-trends` to skip this step.
+
 Qwen browses these feeds for a question worth asking or a comparison that catches it by surprise.
 
 - **Tech:** Qwen browses [Explain that Stuff](https://www.explainthatstuff.com/) for familiar gadgets that do something unexpected. Can a speaker aim sound at just one person? What happens if they take a step to the left?
