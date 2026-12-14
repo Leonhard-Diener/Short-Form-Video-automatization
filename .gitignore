@@ -3,3 +3,4 @@ __pycache__/
 llama_logs/
 series_history.json
 data/scripts/
+data/audio/

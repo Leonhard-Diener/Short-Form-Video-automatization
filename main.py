@@ -1,4 +1,5 @@
 import argparse
+from pathlib import Path
 
 from topic_picker import pick_series_topic, pick_topic
 from narration import write_script
@@ -7,6 +8,8 @@ from narration import write_script
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--script', action='store_true', help='Write a TTS script for the selected topic')
+    parser.add_argument('--tts', nargs='?', const='', metavar='SCRIPT',
+                        help='Generate an English WAV from a new topic or an existing text file')
     parser.add_argument('--series', help='Start or continue a named series')
     parser.add_argument('--last-topic', default='', help='Previous episode to continue from')
     trends = parser.add_mutually_exclusive_group()
@@ -16,8 +19,21 @@ def main():
     if args.last_topic and not args.series:
         parser.error('--last-topic requires --series')
     region = None if args.no_trends else args.region
-    on_pick = write_script if args.script else None
+    if args.tts and (args.series or args.script):
+        parser.error('An existing script cannot be combined with --series or --script')
+
+    def narrate(endpoint, topic, url, sources):
+        script = write_script(endpoint, topic, url, sources)
+        if args.tts is not None:
+            synthesize(script)
+
+    on_pick = narrate if args.script or args.tts is not None else None
     try:
+        if args.tts is not None:
+            from models.kokoro import synthesize
+            if args.tts:
+                synthesize(Path(args.tts))
+                return
         if args.series:
             topic, url = pick_series_topic(args.series, args.last_topic, region=region, on_pick=on_pick)
         else:

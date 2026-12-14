@@ -37,3 +37,4 @@ def write_script(endpoint, topic, url, sources):
     with path.open('x', encoding='utf-8') as output:
         output.write(text.strip() + '\n')
     print(f'\n{text.strip()}\n\nScript saved to {path}')
+    return path
