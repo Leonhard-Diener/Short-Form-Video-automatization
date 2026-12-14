@@ -1,4 +1,5 @@
 import os
+import subprocess
 import wave
 from pathlib import Path
 
@@ -8,6 +9,29 @@ import sherpa_onnx
 MODEL_DIR = Path(os.getenv('KOKORO_DIR', r'D:\manga recap\models\kokoro-int8-multi-lang-v1_0'))
 VOICE = 7  # af_nova
 SPEED = 0.84
+VOICE_FILTERS = (
+    'equalizer=f=220:t=q:w=1:g=1.5,'
+    'equalizer=f=3700:t=q:w=1.5:g=-2.5,'
+    'deesser=i=0.25:m=0.35:f=0.5,'
+    'highshelf=f=6500:g=-2,'
+    'acompressor=threshold=0.08:ratio=1.6:attack=12:release=120'
+)
+
+
+def filter_voice(samples, sample_rate):
+    result = subprocess.run(
+        ['ffmpeg', '-v', 'error', '-f', 'f32le', '-ar', str(sample_rate), '-ac', '1',
+         '-i', 'pipe:0', '-af', VOICE_FILTERS, '-f', 'f32le', 'pipe:1'],
+        input=samples.astype('<f4').tobytes(), capture_output=True,
+    )
+    if result.returncode:
+        raise RuntimeError(f'Voice filtering failed: {result.stderr.decode(errors="replace")}')
+    filtered = np.frombuffer(result.stdout, dtype='<f4')
+    if filtered.size != samples.size or not filtered.any() or not np.isfinite(filtered).all():
+        raise RuntimeError('FFmpeg returned invalid voice audio.')
+    # Match the original RMS level while keeping peaks below clipping.
+    gain = np.sqrt(np.mean(samples ** 2) / np.mean(filtered ** 2))
+    return filtered * min(gain, 0.95 / np.max(np.abs(filtered)))
 
 
 def load_voice():
@@ -37,6 +61,7 @@ def synthesize(script):
     samples = np.asarray(audio.samples)
     if not samples.any() or not np.isfinite(samples).all():
         raise RuntimeError('Kokoro returned invalid audio.')
+    samples = filter_voice(samples, audio.sample_rate)
     with output.open('xb') as file, wave.open(file, 'wb') as wav:
         wav.setparams((1, 2, audio.sample_rate, 0, 'NONE', 'not compressed'))
         wav.writeframes((samples.clip(-1, 1) * 32767).astype('<i2').tobytes())
