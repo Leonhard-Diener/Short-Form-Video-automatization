@@ -6,8 +6,8 @@ import numpy as np
 import sherpa_onnx
 
 MODEL_DIR = Path(os.getenv('KOKORO_DIR', r'D:\manga recap\models\kokoro-int8-multi-lang-v1_0'))
-VOICE = 3  # af_heart
-SPEED = 0.94
+VOICE = 7  # af_nova
+SPEED = 0.84
 
 
 def load_voice():
