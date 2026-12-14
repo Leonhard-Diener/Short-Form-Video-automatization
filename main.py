@@ -1,10 +1,12 @@
 import argparse
 
 from topic_picker import pick_series_topic, pick_topic
+from narration import write_script
 
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('--script', action='store_true', help='Write a TTS script for the selected topic')
     parser.add_argument('--series', help='Start or continue a named series')
     parser.add_argument('--last-topic', default='', help='Previous episode to continue from')
     trends = parser.add_mutually_exclusive_group()
@@ -14,11 +16,12 @@ def main():
     if args.last_topic and not args.series:
         parser.error('--last-topic requires --series')
     region = None if args.no_trends else args.region
+    on_pick = write_script if args.script else None
     try:
         if args.series:
-            topic, url = pick_series_topic(args.series, args.last_topic, region=region)
+            topic, url = pick_series_topic(args.series, args.last_topic, region=region, on_pick=on_pick)
         else:
-            topic, url = pick_topic(input('What should the video be about? '), region=region)
+            topic, url = pick_topic(input('What should the video be about? '), region=region, on_pick=on_pick)
         print(f'Topic: {topic}')
         print(f'Source: {url}' if url else 'Unverified idea: no matching source found.')
     except (RuntimeError, ValueError, OSError) as error:

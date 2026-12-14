@@ -38,12 +38,14 @@ def reply(**data):
 @patch('models.qwen.post')
 class TopicPickerTest(unittest.TestCase):
     def setUp(self):
+        self.memes = self.enterContext(patch('topic_picker.picker.find_memes', return_value=[]))
         self.feed = self.enterContext(patch('topic_picker.trends.urlopen', side_effect=TimeoutError))
         server = self.enterContext(patch('topic_picker.picker.local_server'))
         self.session = server.return_value
         self.session.__enter__.return_value = 'http://localhost:9999/v1/chat/completions'
 
     def test_trends_inspire_questions_but_are_not_sources(self, post, ddgs):
+        self.memes.return_value = ['That feeling when the ticket costs more than the flight']
         self.feed.side_effect = None
         self.feed.return_value.__enter__.return_value.read.return_value = (
             b'<rss xmlns:ht="urn:news"><channel><item><title>Rail fares</title>'
@@ -56,6 +58,8 @@ class TopicPickerTest(unittest.TestCase):
         plan, refine = [json.loads(c.args[1]['messages'][1]['content']) for c in post.call_args_list]
         self.assertEqual(plan['google_trends'], [{'search': 'Rail fares', 'headline': 'New tickets'}])
         self.assertNotIn('google_trends', refine)
+        self.assertEqual(plan['meme_examples'], self.memes.return_value)
+        self.assertNotIn('meme_examples', refine)
 
     def test_sports_filtered_before_both_prompts_and_final_pick(self, post, ddgs):
         self.feed.side_effect = None
@@ -93,16 +97,24 @@ class TopicPickerTest(unittest.TestCase):
             self.assertEqual(context['last_topic'], 'How does AI learn?')
             self.assertEqual(context['earlier_titles'], ['What is AI?'])
 
-    def test_skips_uninteresting_results_and_stops_at_first_good_angle(self, post, ddgs):
+    def test_collects_distinct_angles_and_keeps_each_topics_sources(self, post, ddgs):
         ddgs.return_value.text.side_effect = [
             [{'href': 'https://example.org/news', 'body': 'USA Today headlines'}],
             [{'href': 'https://example.org/tax', 'body': 'Sales tax at checkout'}],
+            [{'href': 'https://example.org/school', 'body': 'School buses'}],
         ]
         post.side_effect = [reply(questions=['US news', 'US prices', 'US schools']),
-                            reply(ideas=[]), reply(ideas=[{'question': 'Why pay more than the price tag?', 'id': 1}])]
-        with patch('topic_picker.picker.random.shuffle'):
-            self.assertEqual(pick_topic('USA'), ('Why pay more than the price tag?', 'https://example.org/tax'))
-        self.assertEqual([c.args[0] for c in ddgs.return_value.text.call_args_list], ['US news', 'US prices'])
+                            reply(ideas=[]), reply(ideas=[{'question': 'Why pay more than the price tag?', 'id': 1}]),
+                            reply(ideas=[{'question': 'WHY PAY MORE THAN THE PRICE TAG', 'id': 1},
+                                         {'question': 'Why are school buses yellow?', 'id': 1}])]
+        picked = []
+        with patch('topic_picker.picker.random.shuffle'), patch('topic_picker.picker.random.choice',
+                side_effect=lambda items: items[0]) as choose:
+            pick_topic('USA', on_pick=lambda *args: picked.append(args))
+        self.assertEqual([q for q, _ in choose.call_args.args[0]],
+                         ['Why pay more than the price tag?', 'Why are school buses yellow?'])
+        self.assertEqual(picked[0][2], 'https://example.org/tax')
+        self.assertEqual(picked[0][3][0]['text'], 'Sales tax at checkout')
 
     def test_search_and_select_only_cited_ideas(self, post, ddgs):
         search = ddgs.return_value.text

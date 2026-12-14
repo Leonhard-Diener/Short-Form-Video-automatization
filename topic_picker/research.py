@@ -31,6 +31,15 @@ def usable_results(results):
             and not is_sports(item.get('title'), item['href'], item['body'])]
 
 
+def find_memes(category):
+    try:
+        hits = DDGS(timeout=5).text(f'{category} meme', max_results=8, safesearch='moderate')
+    except (DDGSException, OSError):
+        return []
+    examples = [f"{item.get('title', '')}: {item['body'][:250]}" for item in usable_results(hits)]
+    return list(dict.fromkeys(examples))[:4]
+
+
 def find_sources(questions, category):
     found = False
     for query in questions:
