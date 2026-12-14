@@ -7,6 +7,14 @@ MODELS = Path(r'D:\manga recap\models')
 FLUX = MODELS / 'FLUX.2-klein-4B'
 OUTPUT = Path(__file__).with_name('smiley.png')
 
+ART_STYLE = (
+    'Minimal flat 2D illustration for an educational video. Simple geometric shapes, '
+    'solid muted colors, clean edges, thin charcoal lines only for essential details. '
+    'Use a slightly darker shade along one edge for depth. Keep the background sparse '
+    'with large quiet areas of color. No textures, lettering, captions or UI overlays.'
+)
+PROMPT = 'One centered yellow smiley face with two dark dot eyes and a wide curved smile.'
+
 if __name__ == '__main__':
     subprocess.run([
         MODELS / 'sd-vulkan-bb5af6a/sd-cli.exe',
@@ -15,9 +23,7 @@ if __name__ == '__main__':
         '--vae', FLUX / 'flux2-vae.safetensors',
         '--backend', 'te=cpu', '--vae-tiling', '--mmap',
         '--steps', '4', '--cfg-scale', '1', '-W', '768', '-H', '768',
-        '-p', 'A single hand-drawn yellow smiley face centered on white paper. '
-              'Two black dot eyes and a wide curved smile inside a round yellow face. '
-              'Bold black marker outline, flat color, generous white margins, no text.',
+        '-p', f'{PROMPT} {ART_STYLE}',
         '-o', OUTPUT,
     ], check=True)
     with Image.open(OUTPUT) as image:
