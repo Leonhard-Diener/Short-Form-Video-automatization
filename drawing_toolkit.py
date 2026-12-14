@@ -1,3 +1,4 @@
+import json
 import os
 import re
 from pathlib import Path
@@ -13,10 +14,10 @@ def curve(sx, sy, ex, ey, bend, **style):
         (sx + ex) / 2, (sy + ey) / 2 + 2 * bend, ex, ey)
 
 
-# Pflichtfelder und Standardwerte dienen auch als Parameterliste im Prompt.
 outline = dict(fill='#4080FF', stroke='none', stroke_width=1)
 line = dict(stroke='#222222', stroke_width=2)
 functions = {
+    'group': (draw.Group, 'shapes', dict(cx=0, cy=0, size=90)),
     'curve': (curve, 'sx sy ex ey bend', line),
     'rectangle': (draw.Rectangle, 'x y width height', outline),
     'circle': (draw.Circle, 'cx cy r', outline),
@@ -27,32 +28,32 @@ functions = {
 }
 
 DRAWING_TASK = '''
-Zerlege das Motiv aus prompt selbst in Grundformen. Antworte nur mit JSON:
+Zeichne das Motiv aus prompt mit 1–8 Grundformen pro Liste. Nur JSON:
 {"shapes":[{"type":"circle","cx":0,"cy":0,"r":30,"fill":"#4080FF"}]}
-Pro Liste 1 bis 8 Formen, große Flächen zuerst, Details darüber. Lasse Standardwerte weg.
-Nutze text nur für verlangte Beschriftungen, keine Emojis als Bildersatz.
-
-Zeichne ein einzelnes Motiv um (0,0). Rechts und unten sind positiv.
-Die Fläche reicht von x=-100 bis 100 und y=-50 bis 50. Lass etwas Rand.
-Platziere Details relativ zur Hauptform. Für symmetrische Paare um die Mitte
-verwende gleiches y, gleiche Größe und entgegengesetzte x-Werte.
-Nur für mehrere Motive: {"type":"group","cx":40,"cy":0,"size":80,"shapes":[...]}.
-Innerhalb einer Gruppe gilt x und y von -50 bis 50, Mitte (0,0). Keine Untergruppen.
-
-Weitere Regeln: cx,cy = Mitte; r,rx,ry = Radien. x,y = linke obere Ecke beim
-Rechteck, linke Grundlinie beim Text. line und curve gehen von sx,sy bis ex,ey.
-Bei curve verschiebt bend die Mitte nach unten (positiv) oder oben (negativ).
-Für einfache gebogene Linien benutze curve. Bogenwinkel
-in Grad ab rechts, cw=true im Uhrzeigersinn, bei arc fill immer none.
-Zahlen ohne Einheiten, Größen positiv. Farben als "#RRGGBB" oder "none".
-Nur folgende Funktionen und Felder zusätzlich zu group: Pflichtfelder | optionale Standardwerte
+Mitte (0,0), x=-100..100 nach rechts, y=-50..50 nach unten. Erst Hauptform,
+dann Details darin. Symmetrie: ±x, gleiches y. Text nur für Beschriftungen.
+group: lokale Koordinaten ±50, size = Seitenlänge, keine Untergruppen.
+cx,cy = Mitte; x,y = links oben (Text: Grundlinie). curve: bend nach unten (+) oder oben (-).
+arc: Grad ab rechts, cw im Uhrzeigersinn. Farben #RRGGBB oder none. Größen positiv.
+Typ: Pflichtfelder | optionale Standardwerte
 ''' + '\n'.join(
-    f'{name}: {required or "-"} | ' + ', '.join(f'{k}={v}' for k, v in defaults.items())
+    f'{name}: {required} | {json.dumps(defaults)}'
     for name, (_, required, defaults) in functions.items()
 )
 
 
-def append_shapes(parent, shapes, grouped=False):
+def valid(key, value):
+    if key in ('fill', 'stroke'):
+        return isinstance(value, str) and re.fullmatch(r'#[0-9a-fA-F]{6}|none', value)
+    if key == 'text':
+        return isinstance(value, str)
+    if key == 'cw':
+        return isinstance(value, bool)
+    positive = key in ('width', 'height', 'r', 'rx', 'ry', 'size', 'stroke_width', 'font_size')
+    return type(value) in (int, float) and -360 <= value <= 360 and (not positive or value > 0)
+
+
+def append_shapes(parent, shapes):
     if not isinstance(shapes, list) or not 1 <= len(shapes) <= 8:
         raise ValueError('shapes muss 1 bis 8 Elemente enthalten')
     for item in shapes:
@@ -60,39 +61,22 @@ def append_shapes(parent, shapes, grouped=False):
             raise ValueError('Zeichenbefehl mit type erwartet')
         params = item.copy()
         name = params.pop('type')
-        if name == 'group' and not grouped:
-            required, defaults = 'shapes', dict(cx=0, cy=0, size=90)
-        elif name in functions:
-            constructor, required, defaults = functions[name]
-        else:
+        if name not in functions or (name == 'group' and isinstance(parent, draw.Group)):
             raise ValueError(f'Unbekannte oder verschachtelte Funktion: {name}')
-
+        constructor, required, defaults = functions[name]
         fields = set(required.split())
         if not fields <= params.keys() <= fields.union(defaults):
             raise ValueError(f'Falsche Parameter für {name}: {list(params)}')
-        p = defaults | params
-        for key, value in p.items():
-            if key == 'shapes':
-                continue
-            if key in ('fill', 'stroke'):
-                valid = isinstance(value, str) and re.fullmatch(r'#[0-9a-fA-F]{6}|none', value)
-            elif key == 'text':
-                valid = isinstance(value, str)
-            elif key == 'cw':
-                valid = isinstance(value, bool)
-            else:
-                valid = type(value) in (int, float) and -360 <= value <= 360
-                if key in ('width', 'height', 'r', 'rx', 'ry', 'size', 'stroke_width', 'font_size'):
-                    valid = valid and value > 0
-            if not valid:
+        for key, value in params.items():
+            if key != 'shapes' and not valid(key, value):
                 raise ValueError(f'Ungültiger Wert für {name}.{key}: {value}')
-
+        p = defaults | params
         if name == 'group':
             radius = min(p['size'] / 2, 50)
             for key, limit in [('cx', 100), ('cy', 50)]:
                 p[key] = max(radius - limit, min(p[key], limit - radius))
             group = draw.Group(transform=f"translate({p['cx']} {p['cy']}) scale({radius / 50})")
-            append_shapes(group, p['shapes'], grouped=True)
+            append_shapes(group, p['shapes'])
             parent.append(group)
         else:
             parent.append(constructor(**p))
