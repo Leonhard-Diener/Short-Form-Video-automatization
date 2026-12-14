@@ -33,7 +33,8 @@ Zeichne das Motiv aus prompt mit 1–8 Grundformen pro Liste. Nur JSON:
 {"shapes":[{"type":"circle","cx":0,"cy":0,"r":30,"fill":"#4080FF"}]}
 Mitte (0,0), x=-100..100 nach rechts, y=-50..50 nach unten. Erst Hauptform,
 dann Details darin. Symmetrie: ±x, gleiches y. Text nur für Beschriftungen.
-group: lokale Koordinaten ±50, size = Seitenlänge, keine Untergruppen.
+group braucht eine eigene shapes-Liste mit 1-8 Grundformen, keine Untergruppen.
+Lokale Koordinaten ±50, size = Seitenlänge. Ohne Rand: stroke="none".
 cx,cy = Mitte; x,y = links oben (Text: Grundlinie). curve: bend nach unten (+) oder oben (-).
 arc: Grad ab rechts, cw im Uhrzeigersinn. Farben #RRGGBB oder none. Größen positiv.
 Typ: Pflichtfelder | optionale Standardwerte
@@ -50,8 +51,11 @@ def valid(key, value):
         return isinstance(value, str)
     if key == 'cw':
         return isinstance(value, bool)
-    positive = key in ('width', 'height', 'r', 'rx', 'ry', 'size', 'stroke_width', 'font_size')
-    return type(value) in (int, float) and -360 <= value <= 360 and (not positive or value > 0)
+    if type(value) not in (int, float) or not -360 <= value <= 360:
+        return False
+    if key == 'stroke_width':
+        return value >= 0
+    return key not in ('width', 'height', 'r', 'rx', 'ry', 'size', 'font_size') or value > 0
 
 
 def append_shapes(parent, shapes):
@@ -66,8 +70,10 @@ def append_shapes(parent, shapes):
             raise ValueError(f'Unbekannte oder verschachtelte Funktion: {name}')
         constructor, required, defaults = functions[name]
         fields = set(required.split())
-        if not fields <= params.keys() <= fields.union(defaults):
-            raise ValueError(f'Falsche Parameter für {name}: {list(params)}')
+        if missing := fields - params.keys():
+            raise ValueError(f'{name}: Pflichtfelder fehlen: {sorted(missing)}')
+        if extra := params.keys() - fields.union(defaults):
+            raise ValueError(f'{name}: Unbekannte Felder: {sorted(extra)}')
         for key, value in params.items():
             if key != 'shapes' and not valid(key, value):
                 raise ValueError(f'Ungültiger Wert für {name}.{key}: {value}')
@@ -83,13 +89,30 @@ def append_shapes(parent, shapes):
             parent.append(constructor(**p))
 
 
+def shapes_schema(allow_group=True):
+    variants = []
+    for name, (_, required, defaults) in functions.items():
+        if name == 'group' and not allow_group:
+            continue
+        fields = required.split()
+        properties = {'type': {'const': name}}
+        for key in [*fields, *defaults]:
+            if key == 'shapes':
+                properties[key] = shapes_schema(False)
+            elif key in ('text', 'fill', 'stroke'):
+                properties[key] = {'type': 'string'}
+            elif key == 'cw':
+                properties[key] = {'type': 'boolean'}
+            else:
+                properties[key] = {'type': 'number'}
+        variants.append({'type': 'object', 'required': ['type', *fields],
+                         'properties': properties, 'additionalProperties': False})
+    return {'type': 'array', 'minItems': 1, 'maxItems': 8, 'items': {'oneOf': variants}}
+
+
 DRAWING_SCHEMA = {
     'type': 'object', 'required': ['shapes'], 'additionalProperties': False,
-    'properties': {'shapes': {
-        'type': 'array', 'minItems': 1, 'maxItems': 8,
-        'items': {'type': 'object', 'required': ['type'], 'additionalProperties': True,
-                  'properties': {'type': {'enum': list(functions)}}},
-    }},
+    'properties': {'shapes': shapes_schema()},
 }
 
 
