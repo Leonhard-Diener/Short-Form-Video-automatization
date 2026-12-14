@@ -11,9 +11,9 @@ VOICE = 7  # af_nova
 SPEED = 0.84
 VOICE_FILTERS = (
     'equalizer=f=220:t=q:w=1:g=1.5,'
-    'equalizer=f=3700:t=q:w=1.5:g=-2.5,'
-    'deesser=i=0.25:m=0.35:f=0.5,'
-    'highshelf=f=6500:g=-2,'
+    'equalizer=f=3700:t=q:w=1.5:g=-5,'
+    'deesser=i=0.4:m=0.45:f=0.5,'
+    'highshelf=f=6500:g=-4,'
     'acompressor=threshold=0.08:ratio=1.6:attack=12:release=120'
 )
 
