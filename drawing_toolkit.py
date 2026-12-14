@@ -2,6 +2,7 @@ import json
 import os
 import re
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import drawsvg as draw
 import resvg_py
@@ -91,5 +92,12 @@ def render(data):
 if __name__ == '__main__':
     with local_server() as endpoint:
         ai_output = qwen(endpoint, DRAWING_TASK, prompt='Zeichne einen simplen Smiley mit mund und augen')
-    Path('output.png').write_bytes(render(ai_output))
-    os.startfile('output.png')
+    png = render(ai_output)
+    with NamedTemporaryFile(dir='.', prefix='output-', suffix='.png', delete=False) as file:
+        file.write(png)
+    output = Path(file.name)
+    try:
+        output = output.replace('output.png')
+    except OSError as error:
+        print(f'{error} – Bild gespeichert als {output.name}')
+    os.startfile(output)
