@@ -4,6 +4,20 @@ from pathlib import Path
 from topic_picker import pick_series_topic, pick_topic
 from narration import write_script
 
+SONGS = ('02 HOME - Resonance', '07 Nujabes - Aruarian Dance', '09 The xx - Intro')
+
+
+def voiceover(script):
+    from models.kokoro import synthesize
+
+    audio = synthesize(script)
+    # Keep the voice clean; add the assigned sound in TikTok.
+    with (audio.parent / 'tiktok-sounds.tsv').open('a+', encoding='utf-8') as history:
+        history.seek(0)
+        song = SONGS[sum(1 for _ in history) % len(SONGS)]
+        history.write(f'{audio.name}\t{song}\n')
+    print(f'TikTok sound: {song}')
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -25,15 +39,13 @@ def main():
     def narrate(endpoint, topic, url, sources):
         script = write_script(endpoint, topic, url, sources)
         if args.tts is not None:
-            synthesize(script)
+            voiceover(script)
 
     on_pick = narrate if args.script or args.tts is not None else None
     try:
-        if args.tts is not None:
-            from models.kokoro import synthesize
-            if args.tts:
-                synthesize(Path(args.tts))
-                return
+        if args.tts:
+            voiceover(Path(args.tts))
+            return
         if args.series:
             topic, url = pick_series_topic(args.series, args.last_topic, region=region, on_pick=on_pick)
         else:
