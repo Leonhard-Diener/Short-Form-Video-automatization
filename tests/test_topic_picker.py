@@ -7,6 +7,7 @@ from unittest.mock import patch
 from ddgs.exceptions import DDGSException
 from models.qwen import local_server
 from topic_picker import pick_series_topic, pick_topic
+from topic_picker.picker import research_sources
 from topic_picker.trends import trending_searches
 
 
@@ -52,8 +53,9 @@ class TopicPickerTest(unittest.TestCase):
             b'<ht:news_item><ht:news_item_title>New tickets</ht:news_item_title></ht:news_item>'
             b'</item></channel></rss>')
         ddgs.return_value.text.return_value = [{'href': 'https://example.org', 'body': 'Tickets'}]
-        post.side_effect = [reply(questions=['Why are fares changing?']), reply(ideas=[])]
-        self.assertEqual(pick_topic('trains', region='gb'), ('Why are fares changing?', None))
+        post.side_effect = [reply(questions=['Why are fares changing?']),
+                            reply(ideas=[{'question': 'Why are fares changing?', 'id': 1}])]
+        self.assertEqual(pick_topic('trains', region='gb'), ('Why are fares changing?', 'https://example.org'))
         self.assertIn('geo=GB', self.feed.call_args.args[0])
         plan, refine = [json.loads(c.args[1]['messages'][1]['content']) for c in post.call_args_list]
         self.assertEqual(plan['google_trends'], [{'search': 'Rail fares', 'headline': 'New tickets'}])
@@ -74,7 +76,8 @@ class TopicPickerTest(unittest.TestCase):
         ]
         post.side_effect = [reply(questions=['German football?', 'German trains?']),
                             reply(ideas=[{'question': 'Why is tennis popular?', 'id': 1}])]
-        self.assertEqual(pick_topic('Germany', region='DE'), ('German trains?', None))
+        with patch('topic_picker.picker.research_sources', return_value=[]):
+            self.assertEqual(pick_topic('Germany', region='DE'), ('German trains?', None))
         plan, refine = [json.loads(c.args[1]['messages'][1]['content']) for c in post.call_args_list]
         self.assertEqual(plan['google_trends'], [{'search': 'Public transport', 'headline': ''}])
         self.assertEqual([s['text'] for s in refine['sources']], ['Rail travel'])
@@ -87,7 +90,8 @@ class TopicPickerTest(unittest.TestCase):
             reply(questions=['How does AI learn?', 'How does AI correct mistakes?']),
             reply(ideas=[{'question': 'HOW DOES AI LEARN', 'id': 1}]),
         ]
-        with TemporaryDirectory() as folder, patch('topic_picker.series.HISTORY', Path(folder) / 'data/history.json'):
+        with TemporaryDirectory() as folder, patch('topic_picker.series.HISTORY', Path(folder) / 'data/history.json'), \
+                patch('topic_picker.picker.research_sources', return_value=[]):
             pick_series_topic('AI', 'What is AI?')
             topic, url = pick_series_topic('ai')
         self.assertEqual(topic, 'How does AI correct mistakes?')
@@ -138,20 +142,47 @@ class TopicPickerTest(unittest.TestCase):
         self.assertEqual(len(choose.call_args.args[0]), 2)
 
     @patch('topic_picker.research.urlopen')
-    def test_search_failure_uses_wikipedia(self, request, post, ddgs):
+    def test_model_can_change_provider_and_language_after_failure(self, request, post, ddgs):
         ddgs.return_value.text.side_effect = DDGSException('No results found.')
         request.return_value.__enter__.return_value.read.return_value = json.dumps({
-            'pages': [{'key': 'Germany', 'excerpt': 'Germany has 16 states.'}]})
-        post.side_effect = [reply(questions=['Germany facts']), reply(ideas=[{'id': 1, 'question': 'How many states?'}])]
-        self.assertEqual(pick_topic('germany'), ('How many states?', 'https://en.wikipedia.org/wiki/Germany'))
+            'pages': [{'key': 'Zeitdilatation', 'excerpt': 'Uhren gehen unterschiedlich schnell.'}]})
+        post.side_effect = [reply(action='web', query='Zeit im Weltall'),
+                            reply(action='wikipedia', query='Zeitdilatation', language='de'),
+                            reply(action='finish', ids=[1, 1, 99])]
+        sources = research_sources('local', 'Warum vergeht Zeit im Weltall anders?')
+        self.assertEqual([s['url'] for s in sources], ['https://de.wikipedia.org/wiki/Zeitdilatation'])
+        self.assertIn('de.wikipedia.org', request.call_args.args[0].full_url)
 
-    @patch('topic_picker.research.wikipedia_results', return_value=[])
-    def test_broad_input_still_produces_a_question_without_sources(self, wiki, post, ddgs):
+    def test_model_refines_weak_hits_and_selects_only_relevant_sources(self, post, ddgs):
+        ddgs.return_value.text.side_effect = [
+            [{'href': 'https://example.org/1', 'body': 'Unrelated'}],
+            [{'href': 'https://example.org/2', 'body': 'Evidence'}]]
+        post.side_effect = [reply(action='web', query='first'),
+                            reply(action='web', query='site:example.org second'),
+                            reply(action='finish', ids=[2])]
+        with patch('topic_picker.research.wikipedia_results') as wiki:
+            sources = research_sources('local', 'Original question')
+        wiki.assert_not_called()
+        self.assertEqual(sources[0]['text'], 'Evidence')
+        self.assertEqual(ddgs.return_value.text.call_args.args[0], 'site:example.org second')
+        feedback = json.loads(post.call_args_list[1].args[1]['messages'][1]['content'])
+        self.assertEqual(feedback['excerpts'][0]['text'], 'Unrelated')
+
+    def test_repeated_search_is_bounded_and_never_invents_sources(self, post, ddgs):
+        ddgs.return_value.text.return_value = []
+        post.return_value = reply(action='web', query='same terms')
+        self.assertEqual(research_sources('local', 'Original question'), [])
+        ddgs.return_value.text.assert_called_once()
+        self.assertEqual(post.call_count, 4)
+
+    @patch('topic_picker.picker.research_sources', return_value=[])
+    def test_broad_input_still_produces_a_question_without_sources(self, research, post, ddgs):
         ddgs.return_value.text.return_value = []
         questions = ['Which street name is most common in Germany?', 'How many breads does Germany have?']
         post.return_value = reply(questions=questions)
         topic, url = pick_topic('germany')
         self.assertIn(topic, questions)
+        research.assert_called_once_with(self.session.__enter__.return_value, topic)
         self.assertIsNone(url)
         self.assertCountEqual([c.args[0] for c in ddgs.return_value.text.call_args_list], questions)
         self.session.__exit__.assert_called_once()

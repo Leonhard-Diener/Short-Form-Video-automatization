@@ -31,21 +31,21 @@ class VideoTest(unittest.TestCase):
 
     def test_report_requires_a_source(self):
         self.choose.return_value = {'format': 'report'}
-        with patch('topic_picker.picker.find_sources', return_value=iter([])):
+        with patch('topic_picker.picker.research_sources', return_value=[]):
             with self.assertRaisesRegex(RuntimeError, 'Quelle'):
                 video.create_video('Warum fahren Züge?')
 
     def test_exact_question_never_goes_through_idea_generation(self):
         question = 'Warum vergeht Zeit im Weltall anders?'
-        hit = {'href': 'https://example.org/time', 'body': 'Zeitdilatation'}
+        hit = {'url': 'https://example.org/time', 'text': 'Zeitdilatation'}
         for route in ('report', 'discover'):
-            with self.subTest(route=route), patch('topic_picker.picker.find_sources',
-                    return_value=iter([(question, [hit])])) as search, patch('topic_picker.picker.pick_topic') as ideas:
+            with self.subTest(route=route), patch('topic_picker.picker.research_sources',
+                    return_value=[hit]) as search, patch('topic_picker.picker.pick_topic') as ideas:
                 self.choose.side_effect = [{'format': route}, {'voice': 'Thorsten', 'shots': [
                     {'text': 'Zeitdilatation', 'scene': 'Zwei Uhren'}]}]
                 plan = video.plan_video(question, 'DE', None, '')
                 ideas.assert_not_called()
-                search.assert_called_once_with([question], question)
+                search.assert_called_once_with(self.server.return_value.__enter__.return_value, question)
                 self.assertEqual(plan['topic'], question)
                 self.assertEqual(self.choose.call_args.kwargs['frage'], question)
 
@@ -53,9 +53,9 @@ class VideoTest(unittest.TestCase):
         subject = 'Erkläre die Zeitdilatation anhand zweier Uhren'
         self.choose.return_value = {'format': 'report'}
         with patch.object(sys, 'argv', ['main.py', '--topic-only', subject]), \
-                patch('topic_picker.picker.find_sources', return_value=iter([])) as search:
+                patch('topic_picker.picker.research_sources', return_value=[]) as search:
             main.main()
-        search.assert_called_once_with([subject], subject)
+        search.assert_called_once_with(self.server.return_value.__enter__.return_value, subject)
 
     def test_multiple_scenes_share_voice_and_cut_in_order(self):
         self.choose.side_effect = [{'format': 'sketch'}, {'voice': 'Thorsten', 'shots': [

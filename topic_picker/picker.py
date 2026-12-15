@@ -3,8 +3,8 @@ from contextlib import nullcontext
 
 from models.qwen import local_server, qwen
 from .progress import progress
-from .prompts import PLAN, REFINE, TIKTOK_BRIEF
-from .research import find_memes, find_sources
+from .prompts import PLAN, REFINE, RESEARCH, TIKTOK_BRIEF
+from .research import find_memes, search
 from .sports import is_sports
 from .trends import trending_searches
 
@@ -15,10 +15,45 @@ def source_excerpts(results):
             for index, item in enumerate(results, 1)]
 
 
+def research_sources(endpoint, subject):
+    attempts, hits = [], {}
+    for remaining in range(4, -1, -1):
+        sources = source_excerpts(hits.values())
+        if not remaining and not sources:
+            return []
+        actions = ['web', 'wikipedia'] if remaining else []
+        if sources:
+            actions.append('finish')
+        fields = {'action': {'enum': actions}, 'query': {'type': 'string'},
+                  'language': {'type': 'string'}, 'ids': {'type': 'array', 'items': {'type': 'integer'}}}
+        decision = qwen(endpoint, RESEARCH, subject=subject, searches_left=remaining,
+                        attempts=attempts, excerpts=sources,
+                        schema={'type': 'object', 'properties': fields, 'required': list(fields),
+                                'additionalProperties': False})
+        if decision['action'] == 'finish':
+            selected = [sources[i - 1] for i in dict.fromkeys(decision['ids'])
+                        if type(i) is int and 1 <= i <= len(sources)]
+            if selected or not remaining:
+                return selected[:8]
+            continue
+        query = decision['query'].strip()[:200]
+        lang = decision['language'].strip().lower() if decision['action'] == 'wikipedia' else None
+        if not query or any(a['query'].casefold() == query.casefold() and a['language'] == lang for a in attempts):
+            continue
+        if lang == '':
+            progress(2, 'Wikipedia search needs a language code.')
+            continue
+        results = search(query, lang)
+        fresh = [r for r in results if r['href'] not in hits][:4]
+        attempts.append({'query': query, 'language': lang, 'new_results': len(fresh)})
+        for item in fresh:
+            hits[item['href']] = item
+    return []
+
+
 def research_topic(endpoint, subject, on_pick):
     print(f'Researching: {subject}', flush=True)
-    _, results = next(find_sources([subject], subject), (subject, []))
-    sources = source_excerpts(results)
+    sources = research_sources(endpoint, subject)
     url = sources[0]['url'] if sources else None
     if on_pick:
         on_pick(endpoint, subject, url, sources)
@@ -95,7 +130,10 @@ def discover_topic(category, endpoint, previous, trends, on_pick=None, *, memes=
         raise RuntimeError('Qwen returned no new non-sports questions.')
     random.shuffle(questions)
     candidates = {}
-    for query, results in find_sources(questions, category):
+    for query in questions:
+        results = search(query)
+        if not results:
+            continue
         sources = source_excerpts(results)
         batch = sourced_ideas(endpoint, {**context, 'search_question': query,
                                          'existing_topics': list(candidates)}, sources)
@@ -110,8 +148,8 @@ def discover_topic(category, endpoint, previous, trends, on_pick=None, *, memes=
             if added == 2:
                 break
     if not candidates:
-        progress(3, 'No matching sources. Using unverified questions from Qwen.')
-        candidates = dict.fromkeys(questions, (None, []))
+        progress(3, 'No matching sources. Qwen is trying a different search.')
+        return research_topic(endpoint, questions[0], on_pick)
     progress(4, f'Picking a topic at random ({len(candidates)} available)...')
     for number, question in enumerate(candidates, 1):
         print(f'  {number}. {question}', flush=True)

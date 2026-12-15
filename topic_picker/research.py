@@ -10,8 +10,11 @@ from .progress import progress
 from .sports import is_sports
 
 
-def wikipedia_results(category):
-    url = 'https://en.wikipedia.org/w/rest.php/v1/search/page?' + urlencode({'q': category, 'limit': 8})
+def wikipedia_results(category, language):
+    if not (len(language) in (2, 3) and language.isascii() and language.isalpha()):
+        raise ValueError('Invalid Wikipedia language code')
+    base = f'https://{language.lower()}.wikipedia.org'
+    url = base + '/w/rest.php/v1/search/page?' + urlencode({'q': category, 'limit': 8})
     request = Request(url, headers={
         'User-Agent': 'ShortFormVideo/0.1 (https://github.com/Leonhard-Diener/Short-Form-Video-automatization)',
     })
@@ -20,7 +23,7 @@ def wikipedia_results(category):
             pages = json.load(response)['pages']
     except (OSError, ValueError, KeyError) as error:
         raise RuntimeError(f'Wikipedia search failed: {error}') from error
-    return [{'href': 'https://en.wikipedia.org/wiki/' + quote(page['key']),
+    return [{'href': base + '/wiki/' + quote(page['key']), 'title': page.get('title', ''),
              'body': unescape(page['excerpt'].replace('<span class="searchmatch">', '').replace('</span>', ''))}
             for page in pages if page.get('key') and page.get('excerpt')]
 
@@ -40,25 +43,13 @@ def find_memes(category):
     return list(dict.fromkeys(examples))[:4]
 
 
-def find_sources(questions, category):
-    found = False
-    for query in questions:
-        progress(2, f'Searching: {query}')
-        try:
-            results = DDGS().text(query, max_results=8)
-        except (DDGSException, OSError):
-            continue
-        results = usable_results(results)
-        if results:
-            found = True
-            yield query, results
-    if found:
-        return
-    progress(2, 'Trying Wikipedia...')
+def search(query, language=None):
+    where = f'Wikipedia ({language})' if language else 'Web'
+    progress(2, f'{where}: {query}')
     try:
-        results = usable_results(wikipedia_results(category))
-    except RuntimeError as error:
-        progress(2, str(error))
-        return
-    if results:
-        yield category, results
+        results = (wikipedia_results(query, language) if language else
+                   DDGS(timeout=10).text(query, max_results=8))
+    except (DDGSException, OSError, RuntimeError, ValueError) as error:
+        progress(2, f'{where} search failed ({type(error).__name__}).')
+        return []
+    return usable_results(results)
