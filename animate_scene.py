@@ -180,19 +180,28 @@ def check_surfaces(endpoint, plan):
 
 
 def place_speaker(background, host, description, window=None):
-    task = '''Inspect the actual image. Place a standing full-body presenter on clear visible floor.
-Return x (center between feet, percent of image width from left), y (soles, percent of
-image height from top), height (percent of image height). Choose a natural foreground
-scale. Keep the entire figure inside the image. Avoid furniture, obstructions and
-covering the main subject or window. Prefer the side requested by the user.'''
+    task = '''Compare the three previews left to right. Choose a presenter whose feet are
+on the floor, not furniture, with a clear face. Keep the main subject and window visible.
+Respect the requested side of the image. Return the best panel: left, middle or right.'''
+    panel = ImageOps.fit(background, (288, 512))
+    preview = Image.new('RGB', (panel.width * 3, panel.height))
+    candidates = {}
+    for i, (name, x) in enumerate(zip(('left', 'middle', 'right'), (28, 50, 72))):
+        candidate = dict(view=host['view'], x=x, y=92, height=60)
+        candidates[name] = candidate
+        frame = next(frames(panel, [standing_layer(candidate)], 1, [0]))
+        preview.paste(frame, (i * panel.width, 0))
     with local_server(vision=True) as endpoint:
-        position = qwen(endpoint, task, image=background, schema=fields(x=PERCENT, y=PERCENT, height=PERCENT),
-                        scene=description, window_bounds_percent=window)
-    if not all(type(position[k]) is int and 0 <= position[k] <= 100 for k in ('x', 'y', 'height')):
-        raise ValueError('Ungültige Bildposition von Qwen Vision')
-    if not 0 < position['height'] <= position['y']:
-        raise ValueError('Sprecher passt nicht ins Bild')
-    host.update(position)
+        result = qwen(endpoint, task, image=preview, schema=fields(panel=dict(enum=list(candidates))),
+                      scene=description, window_bounds_percent=window)
+        host.update(candidates[result['panel']])
+        selected = next(frames(panel, [standing_layer(host)], 1, [0]))
+        adjustment = qwen(endpoint, 'Inspect the feet. Adjust the presenter to stand naturally on the '
+                          'foreground floor. Return feet height from the top in percent and full body '
+                          'height in percent. Keep the current placement if it looks correct.',
+                          image=selected, current=host,
+                          schema=fields(y=dict(enum=[82, 87, 92, 96]), height=dict(enum=[50, 55, 60, 65, 70])))
+        host.update(adjustment)
 
 
 def animate(description, seconds, audio=None):
