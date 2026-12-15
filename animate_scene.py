@@ -18,6 +18,9 @@ Describe distant details, middle distance and foreground. Name the color and loc
 of each travel surface. Keep them level across the frame. No moving subjects.
 layers: one per moving subject, back to front. prompt: only appearance and facing
 direction of the isolated object, no location, scenery or action. glass=true for windows.
+chroma: choose a background color absent from the subject and unlike its details.
+Use green for pink or purple subjects, magenta for green ones. Reserve cyan for glass.
+Do not include the chroma color in the object prompt.
 surface: color directly under the object, as named in background. Use free for flight.
 keys: start and end [x,y,width,angle] in percent from top left. x,y are bottom center.
 For travel right use [[15,60,30,0],[85,60,30,0]], reverse for left. Adapt y to each
@@ -33,7 +36,8 @@ TEXT = dict(type='string', minLength=1)
 POSE = dict(type='array', minItems=4, maxItems=4, items=dict(type='number'))
 COLORS = {'blue': (45, 136, 197), 'green': (99, 148, 79), 'gray': (100, 100, 100),
           'brown': (148, 100, 60), 'tan': (215, 187, 131), 'white': (240, 240, 240)}
-LAYER = fields(prompt=TEXT, glass=dict(type='boolean'), surface=dict(enum=[*COLORS, 'free']),
+CHROMA = {'magenta': '#FF00FF', 'green': '#00FF00', 'blue': '#0000FF', 'yellow': '#FFFF00'}
+LAYER = fields(prompt=TEXT, chroma=dict(enum=list(CHROMA)), glass=dict(type='boolean'), surface=dict(enum=[*COLORS, 'free']),
                keys=dict(type='array', minItems=2, maxItems=6, items=POSE))
 SCHEMA = fields(background=TEXT, layers=dict(type='array', minItems=1, maxItems=8, items=LAYER))
 
@@ -46,6 +50,8 @@ def validate(plan):
         if not isinstance(text, str) or not text.strip() or text.startswith('-'):
             raise ValueError('Bildbeschreibung fehlt oder ist ungültig')
     for layer in layers:
+        if layer.get('chroma') not in CHROMA:
+            raise ValueError('Choose a valid chroma color for each layer.')
         if layer['surface'] not in (*COLORS, 'free'):
             raise ValueError('Unknown surface color')
         keys = layer['keys']
@@ -71,14 +77,22 @@ def draw(prompt, output, size):
         return image.convert('RGB')
 
 
-def cutout(image, glass):
-    # shortcut: FLUX must reserve magenta for empty space and cyan for glass.
+def cutout(image, glass, chroma='magenta'):
     r, g, b = np.asarray(image, dtype=np.float32).transpose(2, 0, 1)
-    pink = np.minimum(r, b) - g
-    border = np.median(pink[[0, -1]])
-    key = np.clip((pink / max(50, border) - .12) / .48, 0, 1)
-    if key.mean() < .05 or key.mean() > .99:
-        raise ValueError('FLUX hat keine brauchbare magentafarbene Freistellfläche erzeugt.')
+    if chroma == 'magenta':
+        strength = np.minimum(r, b) - g
+    elif chroma == 'green':
+        strength = g - np.maximum(r, b)
+    elif chroma == 'blue':
+        strength = b - np.maximum(r, g)
+    elif chroma == 'yellow':
+        strength = np.minimum(r, g) - b
+    else:
+        raise ValueError(f'Unbekannte Freistellfarbe: {chroma}')
+    border = np.median(np.concatenate((strength[[0, -1]].ravel(), strength[:, [0, -1]].ravel())))
+    key = np.clip((strength / max(50, border) - .12) / .48, 0, 1)
+    if border < 50 or key.mean() < .05 or key.mean() > .99:
+        raise ValueError(f'FLUX hat keine brauchbare Freistellfläche erzeugt: {chroma}.')
     alpha = 1 - key
     if glass:
         pane = np.clip((np.minimum(g, b) - r - 45) / 95, 0, 1)
@@ -159,9 +173,10 @@ def animate(description, seconds):
     background = draw('Side view, orthographic landscape. ' + plan['background'],
                       folder / 'background.png', (576, 1024))
     for i, layer in enumerate(plan['layers']):
+        chroma = layer['chroma']
         prompt = (f"{layer['prompt']}. Single complete object, centered with margin. "
-                  'Pure solid hot magenta (#FF00FF) background including all gaps. '
-                  'No magenta on the object, no scenery, floor, shadows or gradients.')
+                  f'Pure solid bright {chroma} ({CHROMA[chroma]}) background including all gaps. '
+                  f'No {chroma} on the object, no scenery, floor, shadows or gradients.')
         if layer['glass']:
             prompt += ' Fill only transparent panes with pure bright cyan (#00FFFF).'
         draw(prompt, folder / f'raw-{i}.png', (768, 768))
@@ -173,7 +188,7 @@ def render(folder, plan, background, seconds):
     for i, layer in enumerate(plan['layers']):
         with Image.open(folder / f'raw-{i}.png') as raw:
             image = raw.convert('RGB')
-        sprite = cutout(image, layer['glass'])
+        sprite = cutout(image, layer['glass'], layer.get('chroma', 'magenta'))
         sprite.save(folder / f'layer-{i}.png')
         layers.append((sprite, align(background, layer)))
 
