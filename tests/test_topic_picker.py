@@ -74,7 +74,7 @@ class TopicPickerTest(unittest.TestCase):
         ]
         post.side_effect = [reply(questions=['German football?', 'German trains?']),
                             reply(ideas=[{'question': 'Why is tennis popular?', 'id': 1}])]
-        self.assertEqual(pick_topic('Germany'), ('German trains?', None))
+        self.assertEqual(pick_topic('Germany', region='DE'), ('German trains?', None))
         plan, refine = [json.loads(c.args[1]['messages'][1]['content']) for c in post.call_args_list]
         self.assertEqual(plan['google_trends'], [{'search': 'Public transport', 'headline': ''}])
         self.assertEqual([s['text'] for s in refine['sources']], ['Rail travel'])

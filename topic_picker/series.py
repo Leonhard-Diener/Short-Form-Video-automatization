@@ -7,7 +7,7 @@ from .picker import pick_topic
 HISTORY = Path(__file__).resolve().parents[1] / 'data' / 'series_history.json'
 
 
-def pick_series_topic(series, last_topic='', region='DE', *, on_pick=None):
+def pick_series_topic(series, last_topic='', region=None, *, on_pick=None):
     source = HISTORY if HISTORY.exists() else HISTORY.parent.parent / 'series_history.json'
     history = json.loads(source.read_text(encoding='utf-8')) if source.exists() else {}
     key = series.strip().casefold()

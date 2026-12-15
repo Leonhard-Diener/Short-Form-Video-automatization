@@ -8,7 +8,7 @@ from .sports import is_sports
 
 def trending_searches(region):
     if len(region) != 2 or not region.isascii() or not region.isalpha():
-        raise ValueError('Use a two-letter Google Trends region, e.g. DE or US.')
+        raise ValueError('Use a two-letter Google Trends region.')
     url = f'https://trends.google.com/trending/rss?geo={region.upper()}'
     try:
         with urlopen(url, timeout=5) as response:

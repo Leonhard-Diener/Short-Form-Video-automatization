@@ -1,4 +1,5 @@
 import random
+from contextlib import nullcontext
 
 from models.qwen import local_server, qwen
 from .progress import progress
@@ -8,31 +9,69 @@ from .sports import is_sports
 from .trends import trending_searches
 
 
-def pick_topic(category, previous=(), region='DE', *, on_pick=None):
+def source_excerpts(results):
+    return [{'url': item['href'], 'title': (item.get('title') or '')[:160],
+             'text': item['body'][:800], 'id': index}
+            for index, item in enumerate(results, 1)]
+
+
+def research_topic(endpoint, subject, on_pick):
+    print(f'Researching: {subject}', flush=True)
+    _, results = next(find_sources([subject], subject), (subject, []))
+    sources = source_excerpts(results)
+    url = sources[0]['url'] if sources else None
+    if on_pick:
+        on_pick(endpoint, subject, url, sources)
+    return subject, url
+
+
+def pick_topic(category, previous=(), region=None, *, on_pick=None, endpoint=None):
     category = category.strip()
     if not category:
         raise ValueError('Enter a subject to search for.')
     if is_sports(category):
         raise ValueError('Sports are excluded. Choose a different subject.')
     previous = [title for title in previous if not is_sports(title)]
-    if category.casefold().replace('.', '') in {'usa', 'us', 'united states', 'united states of america'}:
-        category = 'United States of America'
     trends = []
     if region:
         progress(0, f'Checking Google Trends ({region})...')
         trends = trending_searches(region)
-        if category == 'United States of America':
-            trends = [t for t in trends if any(word in (t['search'] + ' ' + t['headline']).casefold()
-                                               for word in ('usa', 'u.s.', 'united states', 'american', 'amerika'))]
         if not trends:
             progress(0, 'No trends available. Continuing with evergreen ideas.')
     progress(0, 'Looking for memes and everyday jokes...')
     memes = find_memes(category)
-    progress(0, 'Loading Qwen3.5-4B...')
-    with local_server() as endpoint:
+    with nullcontext(endpoint) if endpoint else local_server() as endpoint:
         result = discover_topic(category, endpoint, previous, trends, on_pick, memes=memes)
     progress(5, 'Topic ready.')
     return result
+
+
+def route_subject(subject, region, on_pick, on_scene=None):
+    subject = subject.strip()
+    if not subject or is_sports(subject):
+        raise ValueError('Enter a non-sports subject.')
+    task = '''Classify the request by intent and specificity, not language or location.
+report: research the exact question, named event, specific concept or explanation requested.
+Keep the subject even when the request lacks a question mark.
+discover: choose a new idea ONLY for an open category with no specific angle or an
+explicit request for ideas. Never use discover when the user has supplied the angle.
+If uncertain, use report.'''
+    formats = ['report', 'discover']
+    if on_scene:
+        formats += ['window', 'sketch']
+        task += '''
+window: dramatize a passenger journey interrupted by a delay or stop and an announcement.
+sketch: produce another concrete scene, fictional situation or joke.
+Use report for factual questions even if the topic could be dramatized.'''
+    schema = {'type': 'object', 'properties': {'format': {'enum': formats}},
+              'required': ['format'], 'additionalProperties': False}
+    with local_server() as endpoint:
+        choice = qwen(endpoint, task, subject=subject, schema=schema)['format']
+        if choice == 'discover' and not subject.endswith(('?', '？')):
+            return pick_topic(subject, region=region, on_pick=on_pick, endpoint=endpoint)
+        if on_scene and choice in ('window', 'sketch'):
+            return on_scene(endpoint, choice)
+        return research_topic(endpoint, subject, on_pick)
 
 
 def discover_topic(category, endpoint, previous, trends, on_pick=None, *, memes=()):
@@ -44,11 +83,8 @@ def discover_topic(category, endpoint, previous, trends, on_pick=None, *, memes=
     for attempt in range(2):
         if attempt:
             progress(1, 'Trying fresh ideas without trends...')
-        settings = random.sample(['supermarkets', 'family homes', 'restaurants', 'roads', 'schools',
-                                  'public bathrooms', 'neighborhoods', 'kitchens', 'cars'], 5)
         ideas = qwen(endpoint, TIKTOK_BRIEF + '\n' + PLAN, google_trends=[] if attempt else trends,
-                     meme_examples=[] if attempt else memes, settings_for_broad_country_only=settings,
-                     **context).get('questions')
+                     meme_examples=[] if attempt else memes, **context).get('questions')
         if not isinstance(ideas, list):
             raise RuntimeError('Qwen returned an invalid question list.')
         questions = list(dict.fromkeys(q.strip() for q in ideas if isinstance(q, str) and q.strip()
@@ -60,9 +96,7 @@ def discover_topic(category, endpoint, previous, trends, on_pick=None, *, memes=
     random.shuffle(questions)
     candidates = {}
     for query, results in find_sources(questions, category):
-        sources = [{'url': item['href'], 'title': (item.get('title') or '')[:160],
-                    'text': item['body'][:800], 'id': index}
-                   for index, item in enumerate(results, 1)]
+        sources = source_excerpts(results)
         batch = sourced_ideas(endpoint, {**context, 'search_question': query,
                                          'existing_topics': list(candidates)}, sources)
         added = 0

@@ -16,8 +16,9 @@ class VideoTest(unittest.TestCase):
         tmp = self.enterContext(TemporaryDirectory())
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(tmp)
-        self.server = self.enterContext(patch('video.local_server'))
-        self.choose = self.enterContext(patch('video.qwen'))
+        self.server = self.enterContext(patch('topic_picker.picker.local_server'))
+        self.choose = self.enterContext(patch('topic_picker.picker.qwen'))
+        self.enterContext(patch('video.qwen', self.choose))
 
     def test_interactive_trip_keeps_request_and_releases_gpu_before_drawing(self):
         self.choose.return_value = {'format': 'window'}
@@ -30,9 +31,31 @@ class VideoTest(unittest.TestCase):
 
     def test_report_requires_a_source(self):
         self.choose.return_value = {'format': 'report'}
-        with patch('video.pick_topic', side_effect=lambda topic, **kw: kw['on_pick']('local', topic, None, [])):
+        with patch('topic_picker.picker.find_sources', return_value=iter([])):
             with self.assertRaisesRegex(RuntimeError, 'Quelle'):
                 video.create_video('Warum fahren Züge?')
+
+    def test_exact_question_never_goes_through_idea_generation(self):
+        question = 'Warum vergeht Zeit im Weltall anders?'
+        hit = {'href': 'https://example.org/time', 'body': 'Zeitdilatation'}
+        for route in ('report', 'discover'):
+            with self.subTest(route=route), patch('topic_picker.picker.find_sources',
+                    return_value=iter([(question, [hit])])) as search, patch('topic_picker.picker.pick_topic') as ideas:
+                self.choose.side_effect = [{'format': route}, {'voice': 'Thorsten', 'shots': [
+                    {'text': 'Zeitdilatation', 'scene': 'Zwei Uhren'}]}]
+                plan = video.plan_video(question, 'DE', None, '')
+                ideas.assert_not_called()
+                search.assert_called_once_with([question], question)
+                self.assertEqual(plan['topic'], question)
+                self.assertEqual(self.choose.call_args.kwargs['frage'], question)
+
+    def test_specific_request_without_question_mark_uses_direct_search(self):
+        subject = 'Erkläre die Zeitdilatation anhand zweier Uhren'
+        self.choose.return_value = {'format': 'report'}
+        with patch.object(sys, 'argv', ['main.py', '--topic-only', subject]), \
+                patch('topic_picker.picker.find_sources', return_value=iter([])) as search:
+            main.main()
+        search.assert_called_once_with([subject], subject)
 
     def test_multiple_scenes_share_voice_and_cut_in_order(self):
         self.choose.side_effect = [{'format': 'sketch'}, {'voice': 'Thorsten', 'shots': [
@@ -46,7 +69,9 @@ class VideoTest(unittest.TestCase):
             self.assertEqual(join.call_args.args, ([output.parent / f'shot-{i}/scene.mp4' for i in (1, 2)], output))
 
     def test_topic_only_skips_rendering(self):
+        self.choose.return_value = {'format': 'discover'}
         with patch.object(sys, 'argv', ['main.py', '--topic-only', 'Reisen']), \
-                patch('main.pick_topic', return_value=('Idee', None)):
+                patch('topic_picker.picker.pick_topic', return_value=('Idee', None)) as ideas:
             main.main()
-        self.server.assert_not_called()
+        self.assertIsNone(ideas.call_args.kwargs['region'])
+        self.assertNotIn('window', self.choose.call_args.kwargs['schema']['properties']['format']['enum'])

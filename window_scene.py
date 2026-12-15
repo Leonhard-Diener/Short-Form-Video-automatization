@@ -19,7 +19,8 @@ from speaker import mouth_track
 VOICES = {'Thorsten': 'thorsten-high', 'Ramona': 'ramona-low', 'Kerstin': 'kerstin-low'}
 VOICE = dict(enum=list(VOICES))
 SCRIPT = fields(interior=TEXT, scenery=TEXT, host_voice=VOICE, pa_voice=VOICE)
-TASK = '''Plan a fictional German short video based on the request. Return JSON.
+TASK = '''Plan a fictional short video based on the request. Return JSON.
+Use only the location and operator specified by the user. Do not infer either from language.
 interior: English image prompt describing the empty passenger compartment and colors,
 seen straight on from inside. Include a large side window, empty floor to stand on.
 scenery: English landscape image prompt, distant landmarks and nearby scenery only.
@@ -31,6 +32,7 @@ def write_dialogue(endpoint, plan):
     edited = qwen(endpoint, '''Schreibe einen kurzen, fiktiven Dialog in natürlichem Deutsch.
 opening: Der stehende Sprecher redet direkt zur Kamera. Genau zwei kurze Sätze, maximal 24 Wörter.
 Nenne das Verkehrsmittel und bei Verspätung die Wartezeit in Minuten. Die Fahrt läuft noch. Kein Hallo.
+Erfinde keinen Orts- oder Firmennamen. Die Sprache bestimmt nicht den Schauplatz.
 announcement: Eine höfliche Lautsprecherdurchsage mit Anrede nennt den Grund für den Halt.
 reaction: Ein ironischer Satz, höchstens acht Wörter. Keine Wiederholung der Dauer.
 Nur gesprochener Text, keine Regieanweisungen. Zahlen als Wörter. Halte dich an den Auftrag.''',
