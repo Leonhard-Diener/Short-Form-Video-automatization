@@ -1,4 +1,5 @@
 import argparse
+import subprocess
 from pathlib import Path
 
 from topic_picker import pick_series_topic, pick_topic
@@ -21,6 +22,8 @@ def voiceover(script):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument('subject', nargs='?', help='Video topic; asks interactively if omitted')
+    parser.add_argument('--topic-only', action='store_true', help='Only research a topic')
     parser.add_argument('--script', action='store_true', help='Write a TTS script for the selected topic')
     parser.add_argument('--tts', nargs='?', const='', metavar='SCRIPT',
                         help='Generate an English WAV from a new topic or an existing text file')
@@ -32,6 +35,10 @@ def main():
     args = parser.parse_args()
     if args.last_topic and not args.series:
         parser.error('--last-topic requires --series')
+    if args.subject and (args.series or args.tts):
+        parser.error('Use a subject, a series or an existing script, not several at once')
+    if args.topic_only and (args.script or args.tts is not None):
+        parser.error('--topic-only cannot be combined with --script or --tts')
     region = None if args.no_trends else args.region
     if args.tts and (args.series or args.script):
         parser.error('An existing script cannot be combined with --series or --script')
@@ -46,13 +53,19 @@ def main():
         if args.tts:
             voiceover(Path(args.tts))
             return
+        subject = args.series or args.subject or input('What should the video be about? ')
+        if not args.topic_only and not on_pick:
+            from video import create_video
+            output = create_video(subject, region, args.series, args.last_topic)
+            print(f'Fertiges Video: {output}')
+            return
         if args.series:
             topic, url = pick_series_topic(args.series, args.last_topic, region=region, on_pick=on_pick)
         else:
-            topic, url = pick_topic(input('What should the video be about? '), region=region, on_pick=on_pick)
+            topic, url = pick_topic(subject, region=region, on_pick=on_pick)
         print(f'Topic: {topic}')
         print(f'Source: {url}' if url else 'Unverified idea: no matching source found.')
-    except (RuntimeError, ValueError, OSError) as error:
+    except (RuntimeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         raise SystemExit(str(error))
     except EOFError:
         raise SystemExit('No input received.')

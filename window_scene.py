@@ -30,7 +30,7 @@ def write_dialogue(endpoint, plan):
     lines = fields(opening=TEXT, announcement=TEXT, reaction=TEXT)
     edited = qwen(endpoint, '''Schreibe einen kurzen, fiktiven Dialog in natürlichem Deutsch.
 opening: Der stehende Sprecher redet direkt zur Kamera. Genau zwei kurze Sätze, maximal 24 Wörter.
-Nenne das Unternehmen und die Verspätung in Minuten. Der Zug fährt noch. Kein Hallo.
+Nenne das Verkehrsmittel und bei Verspätung die Wartezeit in Minuten. Die Fahrt läuft noch. Kein Hallo.
 announcement: Eine höfliche Lautsprecherdurchsage mit Anrede nennt den Grund für den Halt.
 reaction: Ein ironischer Satz, höchstens acht Wörter. Keine Wiederholung der Dauer.
 Nur gesprochener Text, keine Regieanweisungen. Zahlen als Wörter. Halte dich an den Auftrag.''',
@@ -40,18 +40,21 @@ Nur gesprochener Text, keine Regieanweisungen. Zahlen als Wörter. Halte dich an
     plan.update(edited)
 
 
-def generate(folder, description):
-    with local_server() as endpoint:
-        plan = qwen(endpoint, TASK, schema=SCRIPT, thinking=True, request=description)
-        if plan['host_voice'] == plan['pa_voice']:
-            other = [name for name in VOICES if name != plan['host_voice']]
-            choice = qwen(endpoint, 'Choose a different voice for the public announcement.',
-                          schema=fields(voice=dict(enum=other)), scene=description)
-            plan['pa_voice'] = choice['voice']
-        plan['description'] = description
-        write_dialogue(endpoint, plan)
+def plan_window(endpoint, description):
+    plan = qwen(endpoint, TASK, schema=SCRIPT, thinking=True, request=description)
+    if plan['host_voice'] == plan['pa_voice']:
+        other = [name for name in VOICES if name != plan['host_voice']]
+        choice = qwen(endpoint, 'Choose a different voice for the public announcement.',
+                      schema=fields(voice=dict(enum=other)), scene=description)
+        plan['pa_voice'] = choice['voice']
+    plan['description'] = description
+    write_dialogue(endpoint, plan)
     if plan['host_voice'] == plan['pa_voice']:
         raise ValueError('Die beiden Rollen brauchen unterschiedliche Stimmen.')
+    return plan
+
+
+def generate(folder, plan):
     (folder / 'plan.json').write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding='utf8')
     draw('Portrait format. Inside view, straight on. ' + plan['interior'] +
          ' One very large rectangular window with a dark frame on the right half.'
@@ -61,7 +64,7 @@ def generate(folder, description):
     draw('Wide panoramic view outdoors, ' + plan['scenery'] +
          ' Continuous countryside from edge to edge, level horizon. No frame or window.',
          folder / 'scenery.png', (1024, 576))
-    return plan
+    finish(folder, plan)
 
 
 RATE = 24000
@@ -86,6 +89,12 @@ def voice(name, text, pa=False):
     return samples * min(.9 / np.max(abs(samples)), .12 / np.sqrt(np.mean(samples**2)))
 
 
+def save_voice(output, track):
+    with wave.open(str(output), 'wb') as wav:
+        wav.setparams((1, 2, RATE, 0, 'NONE', ''))
+        wav.writeframes((track * 32767).astype('<i2').tobytes())
+
+
 def dialogue(folder, plan):
     opening = voice(plan['host_voice'], plan['opening'])
     announcement = voice(plan['pa_voice'], plan['announcement'], pa=True)
@@ -95,9 +104,7 @@ def dialogue(folder, plan):
     end = start + len(announcement)
     track = np.concatenate([opening, pause, announcement, pause, reaction, pause])
     output = folder / 'dialogue.wav'
-    with wave.open(str(output), 'wb') as wav:
-        wav.setparams((1, 2, RATE, 0, 'NONE', ''))
-        wav.writeframes((track * 32767).astype('<i2').tobytes())
+    save_voice(output, track)
     speech = mouth_track(output, FPS)
     speech[start * FPS // RATE : end * FPS // RATE + 1] = 0
     return output, speech, start / RATE
@@ -166,4 +173,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     folder = Path(mkdtemp(prefix='scene-', dir=Path.cwd()))
     print(folder, flush=True)
-    finish(folder, generate(folder, args.description))
+    with local_server() as endpoint:
+        plan = plan_window(endpoint, args.description)
+    generate(folder, plan)

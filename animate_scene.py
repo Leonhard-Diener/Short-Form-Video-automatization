@@ -204,7 +204,7 @@ Respect the requested side of the image. Return the best panel: left, middle or 
         host.update(adjustment)
 
 
-def animate(description, seconds, audio=None):
+def animate(description, seconds, audio=None, *, folder=None):
     speech = mouth_track(audio, FPS) if audio else None
     if audio:
         seconds = len(speech) / FPS
@@ -222,7 +222,8 @@ def animate(description, seconds, audio=None):
                 if attempt == 2:
                     raise
                 task = f'{base}\nCorrect this error: {error}'
-    folder = Path(mkdtemp(prefix='scene-', dir=Path.cwd()))
+    if folder is None:
+        folder = Path(mkdtemp(prefix='scene-', dir=Path.cwd()))
     print(folder, flush=True)
     (folder / 'plan.json').write_text(json.dumps(plan, indent=2), encoding='utf8')
     background = draw('Side view, orthographic landscape. ' + plan['background'],
