@@ -1,3 +1,5 @@
+import base64
+import io
 import json
 import socket
 import subprocess
@@ -10,13 +12,14 @@ from urllib.request import Request, urlopen
 MODELS = Path(r'D:\manga recap\models')
 SERVER = MODELS / 'llama.cpp-b12292/llama-server.exe'
 MODEL = MODELS / 'Qwen3.5-4B-GGUF/Qwen3.5-4B-Q8_0.gguf'
+PROJECTOR = MODEL.with_name('mmproj-F16.gguf')
 LOG_DIR = Path(__file__).resolve().parents[1] / 'llama_logs'
 THINKING_BUDGET = 256
 
 
 @contextmanager
-def local_server():
-    for path in (SERVER, MODEL):
+def local_server(*, vision=False):
+    for path in (SERVER, MODEL, PROJECTOR) if vision else (SERVER, MODEL):
         if not path.is_file():
             raise RuntimeError(f'Missing file: {path}')
     with socket.socket() as sock:
@@ -24,8 +27,10 @@ def local_server():
         port = sock.getsockname()[1]
     base = f'http://127.0.0.1:{port}'
     command = [SERVER, '-m', MODEL, '--host', '127.0.0.1', '--port', str(port),
-               '-c', '8192', '-np', '1', '--no-warmup', '--no-mmproj',
+               '-c', '8192', '-np', '1', '--no-warmup',
                '--reasoning-budget', str(THINKING_BUDGET)]
+    command.extend(['--mmproj', PROJECTOR, '--no-mmproj-offload', '--image-max-tokens', '768']
+                   if vision else ['--no-mmproj'])
     LOG_DIR.mkdir(exist_ok=True)
     for fallback in (False, True):
         with NamedTemporaryFile(dir=LOG_DIR, suffix='.log', delete=False) as log:
@@ -68,7 +73,13 @@ def post(url, body):
         raise RuntimeError(f'{url}: {error}') from error
 
 
-def qwen(endpoint, task, *, thinking=False, schema=None, **data):
+def qwen(endpoint, task, *, thinking=False, schema=None, image=None, **data):
+    content = json.dumps(data, ensure_ascii=False)
+    if image is not None:
+        buffer = io.BytesIO()
+        image.save(buffer, 'PNG')
+        url = 'data:image/png;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii')
+        content = [{'type': 'image_url', 'image_url': {'url': url}}, {'type': 'text', 'text': content}]
     response_format = {'type': 'json_object'}
     if schema is not None:
         response_format = {'type': 'json_schema', 'json_schema': {'name': 'result', 'schema': schema}}
@@ -80,7 +91,7 @@ def qwen(endpoint, task, *, thinking=False, schema=None, **data):
         'max_tokens': 768 + (THINKING_BUDGET if thinking else 0),
         'messages': [
             {'role': 'system', 'content': task},
-            {'role': 'user', 'content': json.dumps(data, ensure_ascii=False)},
+            {'role': 'user', 'content': content},
         ],
     })
     try:

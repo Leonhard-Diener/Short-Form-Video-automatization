@@ -179,6 +179,22 @@ def check_surfaces(endpoint, plan):
         layer['surface'] = result['surface']
 
 
+def place_speaker(background, host, description, window=None):
+    task = '''Inspect the actual image. Place a standing full-body presenter on clear visible floor.
+Return x (center between feet, percent of image width from left), y (soles, percent of
+image height from top), height (percent of image height). Choose a natural foreground
+scale. Keep the entire figure inside the image. Avoid furniture, obstructions and
+covering the main subject or window. Prefer the side requested by the user.'''
+    with local_server(vision=True) as endpoint:
+        position = qwen(endpoint, task, image=background, schema=fields(x=PERCENT, y=PERCENT, height=PERCENT),
+                        scene=description, window_bounds_percent=window)
+    if not all(type(position[k]) is int and 0 <= position[k] <= 100 for k in ('x', 'y', 'height')):
+        raise ValueError('Ungültige Bildposition von Qwen Vision')
+    if not 0 < position['height'] <= position['y']:
+        raise ValueError('Sprecher passt nicht ins Bild')
+    host.update(position)
+
+
 def animate(description, seconds, audio=None):
     speech = mouth_track(audio, FPS) if audio else None
     if audio:
@@ -202,6 +218,9 @@ def animate(description, seconds, audio=None):
     (folder / 'plan.json').write_text(json.dumps(plan, indent=2), encoding='utf8')
     background = draw('Side view, orthographic landscape. ' + plan['background'],
                       folder / 'background.png', (576, 1024))
+    if audio and not plan['speaker']['window']:
+        place_speaker(background, plan['speaker'], description)
+        (folder / 'plan.json').write_text(json.dumps(plan, indent=2), encoding='utf8')
     for i, layer in enumerate(plan['layers']):
         chroma = layer['chroma']
         prompt = (f"{layer['prompt']}. Single complete object, centered with margin. "
@@ -211,6 +230,14 @@ def animate(description, seconds, audio=None):
             prompt += ' Fill only transparent panes with pure bright cyan (#00FFFF).'
         draw(prompt, folder / f'raw-{i}.png', (768, 768))
     render(folder, plan, background, seconds, audio, speech)
+
+
+def standing_layer(host):
+    images = poses(host['view'])
+    width = host['height'] * SIZE[1] / SIZE[0] * images[0].width / images[0].height
+    x = np.clip(host['x'], width / 2, 100 - width / 2)
+    pose = [x, max(host['height'], host['y']), width, 0]
+    return images, np.array([pose, pose])
 
 
 def render(folder, plan, background, seconds, audio=None, speech=None):
@@ -224,18 +251,18 @@ def render(folder, plan, background, seconds, audio=None, speech=None):
 
     if audio:
         host = plan['speaker']
-        images = poses(host['view'])
         if host['window']:
             index = host['window'] - 1
             sprite, keys = layers[index]
-            layers[index] = behind_glass(sprite, images, host['x']), keys
+            layers[index] = behind_glass(sprite, poses(host['view']), host['x']), keys
         else:
-            width = host['height'] * SIZE[1] / SIZE[0] * images[0].width / images[0].height
-            x = np.clip(host['x'], width / 2, 100 - width / 2)
-            pose = [x, max(host['height'], host['y']), width, 0]
-            layers.append((images, np.array([pose, pose])))
+            layers.append(standing_layer(host))
 
-    video = folder / 'scene.mp4'
+    sequence = frames(ImageOps.fit(background, SIZE), layers, round(seconds * FPS), speech)
+    export_video(folder / 'scene.mp4', sequence, audio)
+
+
+def export_video(video, sequence, audio):
     cmd = ['ffmpeg', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
            '-s', '%dx%d' % SIZE, '-r', str(FPS), '-i', '-']
     if audio:
@@ -243,7 +270,7 @@ def render(folder, plan, background, seconds, audio=None, speech=None):
     cmd += ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(video)]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as encoder:
         with encoder.stdin:
-            for frame in frames(ImageOps.fit(background, SIZE), layers, round(seconds * FPS), speech):
+            for frame in sequence:
                 encoder.stdin.write(frame.tobytes())
     if encoder.returncode:
         raise subprocess.CalledProcessError(encoder.returncode, cmd)
