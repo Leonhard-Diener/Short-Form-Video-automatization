@@ -9,6 +9,7 @@ from PIL import Image, ImageOps
 
 from generate_smiley import ART_STYLE, FLUX, MODELS
 from models.qwen import local_server, qwen
+from speaker import VIEWS, behind_glass, mouth_track, poses
 
 SIZE = (720, 1280)
 FPS = 30
@@ -40,12 +41,34 @@ CHROMA = {'magenta': '#FF00FF', 'green': '#00FF00', 'blue': '#0000FF', 'yellow':
 LAYER = fields(prompt=TEXT, chroma=dict(enum=list(CHROMA)), glass=dict(type='boolean'), surface=dict(enum=[*COLORS, 'free']),
                keys=dict(type='array', minItems=2, maxItems=6, items=POSE))
 SCHEMA = fields(background=TEXT, layers=dict(type='array', minItems=1, maxItems=8, items=LAYER))
+HOST_TASK = '''
+The speaker is a separate existing character. Never draw him in any prompt.
+speaker.view is his facing direction. For a standing presenter use window=0,
+x and y are his feet in screen percent, height is percent of screen height.
+Leave space for him. If nothing else moves, use layers=[].
+For a passenger or driver set window to the 1-based index of his moving layer,
+glass=true on that layer. Draw it large in side view with large empty windows.
+x selects the desired window in percent across that object; y and height are ignored.
+No keyframes for the speaker.'''
+PERCENT = dict(type='integer', minimum=0, maximum=100)
+HOST_SCHEMA = fields(background=TEXT, layers={**SCHEMA['properties']['layers'], 'minItems': 0},
+                     speaker=fields(view=dict(enum=list(VIEWS)), window=dict(type='integer', minimum=0, maximum=8),
+                                    x=PERCENT, y=PERCENT, height=PERCENT))
 
 
-def validate(plan):
+def validate(plan, with_host=False):
     layers = plan['layers']
-    if not isinstance(layers, list) or not 1 <= len(layers) <= 8:
-        raise ValueError('1–8 Ebenen erwartet')
+    if not isinstance(layers, list) or len(layers) > 8 or (not layers and not with_host):
+        raise ValueError('Ungültige Anzahl Ebenen')
+    if with_host:
+        host = plan['speaker']
+        if host['view'] not in VIEWS or any(type(host[k]) is not int or not 0 <= host[k] <= 100
+                                           for k in ('window', 'x', 'y', 'height')):
+            raise ValueError('Invalid speaker placement')
+        if host['window'] > len(layers) or (not host['window'] and not host['height']):
+            raise ValueError('Use an existing window layer or window=0 and positive height')
+        if host['window']:
+            layers[host['window'] - 1]['glass'] = True
     for text in [plan['background'], *(layer['prompt'] for layer in layers)]:
         if not isinstance(text, str) or not text.strip() or text.startswith('-'):
             raise ValueError('Bildbeschreibung fehlt oder ist ungültig')
@@ -124,11 +147,13 @@ def align(background, layer):
     return keys
 
 
-def frames(background, layers, count):
+def frames(background, layers, count, speech=None):
     w, h = background.size
-    for t in np.linspace(0, 1, count):
+    for index, t in enumerate(np.linspace(0, 1, count)):
         frame = background.copy()
         for image, keys in layers:
+            if isinstance(image, list):
+                image = image[speech[index]]
             pos = t * (len(keys) - 1)
             i = min(int(pos), len(keys) - 2)
             x, y, width, angle = keys[i] + (keys[i + 1] - keys[i]) * (pos - i)
@@ -154,19 +179,24 @@ def check_surfaces(endpoint, plan):
         layer['surface'] = result['surface']
 
 
-def animate(description, seconds):
+def animate(description, seconds, audio=None):
+    speech = mouth_track(audio, FPS) if audio else None
+    if audio:
+        seconds = len(speech) / FPS
     with local_server() as endpoint:
-        task = TASK
+        base = TASK + HOST_TASK if audio else TASK
+        task = base
         for attempt in range(3):
-            plan = qwen(endpoint, task, schema=SCHEMA, thinking=True, description=description, seconds=seconds)
+            plan = qwen(endpoint, task, schema=HOST_SCHEMA if audio else SCHEMA, thinking=True,
+                        description=description, seconds=seconds)
             try:
-                validate(plan)
+                validate(plan, bool(audio))
                 check_surfaces(endpoint, plan)
                 break
             except ValueError as error:
                 if attempt == 2:
                     raise
-                task = f'{TASK}\nCorrect this error: {error}'
+                task = f'{base}\nCorrect this error: {error}'
     folder = Path(mkdtemp(prefix='scene-', dir=Path.cwd()))
     print(folder, flush=True)
     (folder / 'plan.json').write_text(json.dumps(plan, indent=2), encoding='utf8')
@@ -180,10 +210,10 @@ def animate(description, seconds):
         if layer['glass']:
             prompt += ' Fill only transparent panes with pure bright cyan (#00FFFF).'
         draw(prompt, folder / f'raw-{i}.png', (768, 768))
-    render(folder, plan, background, seconds)
+    render(folder, plan, background, seconds, audio, speech)
 
 
-def render(folder, plan, background, seconds):
+def render(folder, plan, background, seconds, audio=None, speech=None):
     layers = []
     for i, layer in enumerate(plan['layers']):
         with Image.open(folder / f'raw-{i}.png') as raw:
@@ -192,13 +222,28 @@ def render(folder, plan, background, seconds):
         sprite.save(folder / f'layer-{i}.png')
         layers.append((sprite, align(background, layer)))
 
+    if audio:
+        host = plan['speaker']
+        images = poses(host['view'])
+        if host['window']:
+            index = host['window'] - 1
+            sprite, keys = layers[index]
+            layers[index] = behind_glass(sprite, images, host['x']), keys
+        else:
+            width = host['height'] * SIZE[1] / SIZE[0] * images[0].width / images[0].height
+            x = np.clip(host['x'], width / 2, 100 - width / 2)
+            pose = [x, max(host['height'], host['y']), width, 0]
+            layers.append((images, np.array([pose, pose])))
+
     video = folder / 'scene.mp4'
     cmd = ['ffmpeg', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24',
-           '-s', '%dx%d' % SIZE, '-r', str(FPS), '-i', '-', '-c:v', 'libx264',
-           '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(video)]
+           '-s', '%dx%d' % SIZE, '-r', str(FPS), '-i', '-']
+    if audio:
+        cmd += ['-i', audio, '-map', '0:v', '-map', '1:a:0', '-c:a', 'aac']
+    cmd += ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(video)]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as encoder:
         with encoder.stdin:
-            for frame in frames(ImageOps.fit(background, SIZE), layers, seconds * FPS):
+            for frame in frames(ImageOps.fit(background, SIZE), layers, round(seconds * FPS), speech):
                 encoder.stdin.write(frame.tobytes())
     if encoder.returncode:
         raise subprocess.CalledProcessError(encoder.returncode, cmd)
@@ -208,8 +253,10 @@ def render(folder, plan, background, seconds):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('description')
-    parser.add_argument('--seconds', type=int, default=6)
+    duration = parser.add_mutually_exclusive_group()
+    duration.add_argument('--seconds', type=int, default=6)
+    duration.add_argument('--voiceover', type=Path, help='Place the speaker and sync the scene to this audio file')
     args = parser.parse_args()
     if args.seconds < 1:
         parser.error('--seconds muss positiv sein')
-    animate(args.description, args.seconds)
+    animate(args.description, args.seconds, args.voiceover)
